@@ -90,10 +90,13 @@ class StaggeredFDTD_3D_With_Relaxation_METAL_MetalCompute(StaggeredFDTD_3D_With_
         self.FieldStorage = str(arguments.get('FieldStorage', 'float32'))
         self.FieldStorageGroups = tuple(arguments.get('FieldStorageGroups', FIELD_STORAGE_GROUPS))
         self.FieldStorageScales = dict(arguments.get('FieldStorageScales', {}))
+        self.FieldStochasticRounding = tuple(arguments.get('FieldStochasticRounding', ()))
         if self.FieldStorage not in ['float32'] + list(FIELD_STORAGE_DEFINE):
             raise ValueError('FieldStorage must be float32, float16 or bfloat16')
         if not set(self.FieldStorageGroups) <= set(FIELD_STORAGE_GROUPS):
             raise ValueError('FieldStorageGroups must be a subset of %s' % (FIELD_STORAGE_GROUPS,))
+        if not set(self.FieldStochasticRounding) <= set(self.FieldStorageGroups if self.FieldStorage != 'float32' else ()):
+            raise ValueError('FieldStochasticRounding must be a subset of the reduced FieldStorageGroups')
         super().__init__(arguments, extra_params)
         
     def _PostInitScript(self, arguments, extra_params):
@@ -121,10 +124,13 @@ class StaggeredFDTD_3D_With_Relaxation_METAL_MetalCompute(StaggeredFDTD_3D_With_
         if self.FieldStorage != 'float32':
             if extra_params['td'] != 'float':
                 raise ValueError('Reduced-precision field storage requires single precision')
-            print('Field storage %s for groups %s' % (self.FieldStorage, self.FieldStorageGroups))
+            print('Field storage %s for groups %s, stochastic rounding for %s' %
+                  (self.FieldStorage, self.FieldStorageGroups, self.FieldStochasticRounding))
             SCode.append("#define %s\n" % FIELD_STORAGE_DEFINE[self.FieldStorage])
             for g in self.FieldStorageGroups:
                 SCode.append("#define STORE_REDUCED_%s\n" % g.upper())
+            for g in self.FieldStochasticRounding:
+                SCode.append("#define %s_STORE_SR 1\n" % g.upper())
             for g,Scale in self.FieldStorageScales.items():
                 SCode.append("#define %s_STORE_SCALE %sf\n" % (g.upper(), repr(float(Scale))))
         extra_params['SCode'] = SCode

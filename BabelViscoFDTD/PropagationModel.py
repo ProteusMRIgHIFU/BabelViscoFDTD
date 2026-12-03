@@ -83,6 +83,7 @@ class PropagationModel:
                                          FieldStorage='float32',
                                          FieldStorageGroups=('V','Sigma','R'),
                                          FieldScaling=None,
+                                         FieldStochasticRounding=(),
                                          ManualGroupSize=np.array([-1,-1,-1]).astype(np.int32),
                                          ManualLocalSize=np.array([-1,-1,-1]).astype(np.int32)):
         '''
@@ -110,6 +111,8 @@ class PropagationModel:
         V' = A*Z0*V and Sigma' = A*Sigma (Z0 = impedance of material 0, A = power of 2 that brings the source
         amplitude to ~1), so velocities and stresses are both of order 1, which float16 needs. Outputs are
         returned in SI units in all cases.
+        FieldStochasticRounding (subset of FieldStorageGroups) uses stochastic rounding instead of rounding to
+        nearest when those groups are stored, so rounding errors do not accumulate as a bias.
         Version 4.0. We use now the rotated staggered grid to better model liquid-solids interfaces
         Saenger, Erik H., Norbert Gold, and Serge A. Shapiro.
         "Modeling the propagation of elastic waves using a modified finite-difference grid."
@@ -432,6 +435,7 @@ class PropagationModel:
         InputParam['FieldStorage']=FieldStorage
         InputParam['FieldStorageGroups']=tuple(FieldStorageGroups)
         InputParam['FieldStorageScales']=StorageScales
+        InputParam['FieldStochasticRounding']=tuple(FieldStochasticRounding)
         if ReflectorMask is not None:
             print('Using ReflectorMask')
             InputParam['ReflectorMask']=np.asarray(ReflectorMask,np.uint32)

@@ -13,6 +13,7 @@ Modes are written as STORAGE[:GROUPS]:
     float32-scaled     float32 storage solved in scaled units (FieldScaling=True), isolates the effect of scaling
     float16, bfloat16  reduced storage of all groups (V, Sigma, R)
     float16:R          reduced storage of some groups only, e.g. float16:R or bfloat16:V,Sigma
+    float16/Sigma      stochastic rounding for the groups after '/', e.g. float16/Sigma or float16:V,Sigma/Sigma,R
 
 The reference is the float32 mode, or with --fp64-reference a double-precision run of the CPU backend (taken
 from the installed BabelViscoFDTD package; slow, minutes for 128^3 x 1000 steps), which also shows the error
@@ -51,10 +52,13 @@ def ParseMode(Mode):
     '''STORAGE[:GROUPS] -> keyword arguments of StaggeredFDTD_3D_with_relaxation'''
     if Mode == 'float32-scaled':
         return dict(FieldStorage='float32', FieldScaling=True)
+    Mode, _, SR = Mode.partition('/')
     Storage, _, Groups = Mode.partition(':')
     Kw = dict(FieldStorage=Storage)
     if Groups:
         Kw['FieldStorageGroups'] = tuple(Groups.split(','))
+    if SR:
+        Kw['FieldStochasticRounding'] = tuple(SR.split(','))
     return Kw
 
 
@@ -150,7 +154,7 @@ def main():
         print(f'{Mode}: {1e3 * Best:.3f} ms/step')
         if args.save:
             Path(args.save).mkdir(parents=True, exist_ok=True)
-            np.savez_compressed(Path(args.save) / f"{args.scenario}_{Dims[0]}_{Mode.replace(':', '_').replace(',', '-')}.npz", **Out)
+            np.savez_compressed(Path(args.save) / f"{args.scenario}_{Dims[0]}_{Mode.replace(':', '_').replace(',', '-').replace('/', '_sr_')}.npz", **Out)
 
     Reference = Fp64Reference(S, args.gpu) if args.fp64_reference else Results['float32']
     if args.save and args.fp64_reference:
@@ -168,14 +172,14 @@ def main():
     Keys = [k for k in Rows[-1] if k not in ['mode', 'ms_per_step', 'speedup']]
     print(f"\n{args.scenario} {'x'.join(map(str, Dims))}, {args.steps} steps; errors against {RefName} "
           f"(pressure maps on the interior, relative to the reference peak)")
-    Head = f"{'mode':18s} {'ms/step':>8s} {'speedup':>8s}"
+    Head = f"{'mode':24s} {'ms/step':>8s} {'speedup':>8s}"
     Short = {'relL2': 'relL2', 'max/peak': 'max/pk', 'focal': 'focal', 'focal_moved': 'moved',
              'p99rel>-20dB': 'p99>-20dB', 'p99rel>-40dB': 'p99>-40dB'}
     for k in Keys:
         Head += f" {k.split(':')[0].replace('_p', '') + ' ' + Short[k.split(':')[1]]:>17s}"
     print(Head)
     for R in Rows:
-        Line = f"{R['mode']:18s} {R['ms_per_step']:8.3f} {R['speedup']:8.2f}"
+        Line = f"{R['mode']:24s} {R['ms_per_step']:8.3f} {R['speedup']:8.2f}"
         for k in Keys:
             v = R.get(k)
             Line += f" {'':>17s}" if v is None else (f" {v:17d}" if isinstance(v, int) else f" {v:17.2e}")

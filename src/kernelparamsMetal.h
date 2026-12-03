@@ -81,16 +81,43 @@
 // Each group can also have a power-of-two storage scale (V_STORE_SCALE, SIGMA_STORE_SCALE, R_STORE_SCALE,
 // stored = value * scale), which keeps values in the range of float16 (the memory variables R are ~1/TauSigma
 // times larger than the stresses).
+// V_STORE_SR, SIGMA_STORE_SR or R_STORE_SR (1) select stochastic rounding for a group instead of rounding to
+// nearest: a pseudo-random offset is added below the kept bits before truncating, so the rounding error has zero
+// mean and does not accumulate as a bias over many small updates. The random number hashes the cell index and the
+// time step (nStep), so it changes every step and does not depend on the value. It must not depend on the array
+// or on the value bits: in fluids Sigma_xx = Sigma_yy = Sigma_zz (also their PML split fields, and Rxx = Ryy = Rzz)
+// and nothing restores their difference (no shear), so equal values must round identically; values that differ by
+// one float ulp (the compiler can contract the same formula differently for two arrays) must also get the same
+// random number. For those groups, k_<array>_pr is a small accessor carrying nStep, as the store operators of an
+// element cannot see the index or the step.
 #if defined(FIELD_STORAGE_HALF) || defined(FIELD_STORAGE_BFLOAT16)
+inline uint field_hash(uint a, uint b)
+{
+	uint h = a * 0x9E3779B1u ^ b;
+	h ^= h >> 16; h *= 0x7FEB352Du;
+	h ^= h >> 15; h *= 0x846CA68Bu;
+	h ^= h >> 16;
+	return h;
+}
 #if defined(FIELD_STORAGE_HALF)
 #define FIELD_BITS half
 inline float field_load(half b) { return float(b); }
 inline half field_round(float f) { return half(f); }
+// float has 13 more mantissa bits than half: exact for the normal range of half, the conversion of the
+// truncated value rounds to nearest only for half subnormals (|value| < 6.1e-5)
+inline half field_round_sr(float f, uint r)
+{
+	uint u = (as_type<uint>(f) + (r & 0x1FFFu)) & ~0x1FFFu;
+	return half(as_type<float>(u));
+}
+inline uint field_bits(half b) { return uint(as_type<ushort>(b)); }
 #else
 // bfloat16 kept as the 16 upper bits of a float (round to nearest even), so it does not need MSL 3.1
 #define FIELD_BITS ushort
 inline float field_load(ushort b) { return as_type<float>(uint(b) << 16); }
 inline ushort field_round(float f) { uint u = as_type<uint>(f); u += 0x7FFFu + ((u >> 16) & 1u); return ushort(u >> 16); }
+inline ushort field_round_sr(float f, uint r) { return ushort((as_type<uint>(f) + (r & 0xFFFFu)) >> 16); }
+inline uint field_bits(ushort b) { return uint(b); }
 #endif
 #define DEFINE_FIELD_STORE(_Name, _Scale) \
 struct _Name { \
@@ -98,6 +125,19 @@ struct _Name { \
 	inline operator float() const device { return field_load(v) * (1.0f / (_Scale)); } \
 	inline void operator=(float f) device { v = field_round(f * (_Scale)); } \
 	inline void operator+=(float f) device { v = field_round((field_load(v) * (1.0f / (_Scale)) + f) * (_Scale)); } \
+	inline void set_sr(float f, uint r) device { v = field_round_sr(f * (_Scale), r); } \
+	inline void add_sr(float f, uint r) device { v = field_round_sr((field_load(v) * (1.0f / (_Scale)) + f) * (_Scale), r); } \
+};
+// accessor of an array stored with stochastic rounding: element i of step seed rounds with field_hash(i, seed)
+template<typename S> struct field_sr_ref {
+	device S *p; uint i; uint seed;
+	inline operator float() const { return float(p[i]); }
+	inline void operator=(float f) const { p[i].set_sr(f, field_hash(i, seed)); }
+	inline void operator+=(float f) const { p[i].add_sr(f, field_hash(i, seed)); }
+};
+template<typename S> struct field_sr_ptr {
+	device S *p; uint seed;
+	template<typename I> inline field_sr_ref<S> operator[](I i) const { return field_sr_ref<S>{p, uint(i), seed}; }
 };
 #ifndef V_STORE_SCALE
 #define V_STORE_SCALE 1.0f
@@ -108,9 +148,28 @@ struct _Name { \
 #ifndef R_STORE_SCALE
 #define R_STORE_SCALE 1.0f
 #endif
+#ifndef V_STORE_SR
+#define V_STORE_SR 0
+#endif
+#ifndef SIGMA_STORE_SR
+#define SIGMA_STORE_SR 0
+#endif
+#ifndef R_STORE_SR
+#define R_STORE_SR 0
+#endif
 DEFINE_FIELD_STORE(field_store_v, V_STORE_SCALE)
 DEFINE_FIELD_STORE(field_store_sigma, SIGMA_STORE_SCALE)
 DEFINE_FIELD_STORE(field_store_r, R_STORE_SCALE)
+// a different salt per group, so V and Sigma of the same cell and step do not share their random numbers
+#if defined(STORE_REDUCED_V) && V_STORE_SR
+#define V_ACCESS(_p) (field_sr_ptr<field_store_v>{_p, uint(nStep) * 3u + 0u})
+#endif
+#if defined(STORE_REDUCED_SIGMA) && SIGMA_STORE_SR
+#define SIGMA_ACCESS(_p) (field_sr_ptr<field_store_sigma>{_p, uint(nStep) * 3u + 1u})
+#endif
+#if defined(STORE_REDUCED_R) && R_STORE_SR
+#define R_ACCESS(_p) (field_sr_ptr<field_store_r>{_p, uint(nStep) * 3u + 2u})
+#endif
 #if defined(STORE_REDUCED_V)
 #define V_STORE_T field_store_v
 #endif
@@ -123,6 +182,15 @@ DEFINE_FIELD_STORE(field_store_r, R_STORE_SCALE)
 #endif
 #ifndef V_STORE_T
 #define V_STORE_T mexType
+#endif
+#ifndef V_ACCESS
+#define V_ACCESS(_p) (_p)
+#endif
+#ifndef SIGMA_ACCESS
+#define SIGMA_ACCESS(_p) (_p)
+#endif
+#ifndef R_ACCESS
+#define R_ACCESS(_p) (_p)
 #endif
 #ifndef SIGMA_STORE_T
 #define SIGMA_STORE_T mexType
@@ -212,45 +280,45 @@ struct FDTD_ArgsOut { // write only
 #define k_SourceMap_pr (ArgsIn.SourceMap)
 #define k_MaterialMap_pr (ArgsIn.MaterialMap)
 #define k_ReflectorMask_pr (ArgsIn.ReflectorMask)
-#define k_V_x_x_pr (ArgsInOut.V_x_x)
-#define k_V_y_x_pr (ArgsInOut.V_y_x)
-#define k_V_z_x_pr (ArgsInOut.V_z_x)
-#define k_V_x_y_pr (ArgsInOut.V_x_y)
-#define k_V_y_y_pr (ArgsInOut.V_y_y)
-#define k_V_z_y_pr (ArgsInOut.V_z_y)
-#define k_V_x_z_pr (ArgsInOut.V_x_z)
-#define k_V_y_z_pr (ArgsInOut.V_y_z)
-#define k_V_z_z_pr (ArgsInOut.V_z_z)
-#define k_Vx_pr (ArgsInOut.Vx)
-#define k_Vy_pr (ArgsInOut.Vy)
-#define k_Vz_pr (ArgsInOut.Vz)
-#define k_Rxx_pr (ArgsInOut.Rxx)
-#define k_Ryy_pr (ArgsInOut.Ryy)
-#define k_Rzz_pr (ArgsInOut.Rzz)
-#define k_Rxy_pr (ArgsInOut.Rxy)
-#define k_Rxz_pr (ArgsInOut.Rxz)
-#define k_Ryz_pr (ArgsInOut.Ryz)
-#define k_Sigma_x_xx_pr (ArgsInOut.Sigma_x_xx)
-#define k_Sigma_y_xx_pr (ArgsInOut.Sigma_y_xx)
-#define k_Sigma_z_xx_pr (ArgsInOut.Sigma_z_xx)
-#define k_Sigma_x_yy_pr (ArgsInOut.Sigma_x_yy)
-#define k_Sigma_y_yy_pr (ArgsInOut.Sigma_y_yy)
-#define k_Sigma_z_yy_pr (ArgsInOut.Sigma_z_yy)
-#define k_Sigma_x_zz_pr (ArgsInOut.Sigma_x_zz)
-#define k_Sigma_y_zz_pr (ArgsInOut.Sigma_y_zz)
-#define k_Sigma_z_zz_pr (ArgsInOut.Sigma_z_zz)
-#define k_Sigma_x_xy_pr (ArgsInOut.Sigma_x_xy)
-#define k_Sigma_y_xy_pr (ArgsInOut.Sigma_y_xy)
-#define k_Sigma_x_xz_pr (ArgsInOut.Sigma_x_xz)
-#define k_Sigma_z_xz_pr (ArgsInOut.Sigma_z_xz)
-#define k_Sigma_y_yz_pr (ArgsInOut.Sigma_y_yz)
-#define k_Sigma_z_yz_pr (ArgsInOut.Sigma_z_yz)
-#define k_Sigma_xy_pr (ArgsInOut.Sigma_xy)
-#define k_Sigma_xz_pr (ArgsInOut.Sigma_xz)
-#define k_Sigma_yz_pr (ArgsInOut.Sigma_yz)
-#define k_Sigma_xx_pr (ArgsInOut.Sigma_xx)
-#define k_Sigma_yy_pr (ArgsInOut.Sigma_yy)
-#define k_Sigma_zz_pr (ArgsInOut.Sigma_zz)
+#define k_V_x_x_pr V_ACCESS(ArgsInOut.V_x_x)
+#define k_V_y_x_pr V_ACCESS(ArgsInOut.V_y_x)
+#define k_V_z_x_pr V_ACCESS(ArgsInOut.V_z_x)
+#define k_V_x_y_pr V_ACCESS(ArgsInOut.V_x_y)
+#define k_V_y_y_pr V_ACCESS(ArgsInOut.V_y_y)
+#define k_V_z_y_pr V_ACCESS(ArgsInOut.V_z_y)
+#define k_V_x_z_pr V_ACCESS(ArgsInOut.V_x_z)
+#define k_V_y_z_pr V_ACCESS(ArgsInOut.V_y_z)
+#define k_V_z_z_pr V_ACCESS(ArgsInOut.V_z_z)
+#define k_Vx_pr V_ACCESS(ArgsInOut.Vx)
+#define k_Vy_pr V_ACCESS(ArgsInOut.Vy)
+#define k_Vz_pr V_ACCESS(ArgsInOut.Vz)
+#define k_Rxx_pr R_ACCESS(ArgsInOut.Rxx)
+#define k_Ryy_pr R_ACCESS(ArgsInOut.Ryy)
+#define k_Rzz_pr R_ACCESS(ArgsInOut.Rzz)
+#define k_Rxy_pr R_ACCESS(ArgsInOut.Rxy)
+#define k_Rxz_pr R_ACCESS(ArgsInOut.Rxz)
+#define k_Ryz_pr R_ACCESS(ArgsInOut.Ryz)
+#define k_Sigma_x_xx_pr SIGMA_ACCESS(ArgsInOut.Sigma_x_xx)
+#define k_Sigma_y_xx_pr SIGMA_ACCESS(ArgsInOut.Sigma_y_xx)
+#define k_Sigma_z_xx_pr SIGMA_ACCESS(ArgsInOut.Sigma_z_xx)
+#define k_Sigma_x_yy_pr SIGMA_ACCESS(ArgsInOut.Sigma_x_yy)
+#define k_Sigma_y_yy_pr SIGMA_ACCESS(ArgsInOut.Sigma_y_yy)
+#define k_Sigma_z_yy_pr SIGMA_ACCESS(ArgsInOut.Sigma_z_yy)
+#define k_Sigma_x_zz_pr SIGMA_ACCESS(ArgsInOut.Sigma_x_zz)
+#define k_Sigma_y_zz_pr SIGMA_ACCESS(ArgsInOut.Sigma_y_zz)
+#define k_Sigma_z_zz_pr SIGMA_ACCESS(ArgsInOut.Sigma_z_zz)
+#define k_Sigma_x_xy_pr SIGMA_ACCESS(ArgsInOut.Sigma_x_xy)
+#define k_Sigma_y_xy_pr SIGMA_ACCESS(ArgsInOut.Sigma_y_xy)
+#define k_Sigma_x_xz_pr SIGMA_ACCESS(ArgsInOut.Sigma_x_xz)
+#define k_Sigma_z_xz_pr SIGMA_ACCESS(ArgsInOut.Sigma_z_xz)
+#define k_Sigma_y_yz_pr SIGMA_ACCESS(ArgsInOut.Sigma_y_yz)
+#define k_Sigma_z_yz_pr SIGMA_ACCESS(ArgsInOut.Sigma_z_yz)
+#define k_Sigma_xy_pr SIGMA_ACCESS(ArgsInOut.Sigma_xy)
+#define k_Sigma_xz_pr SIGMA_ACCESS(ArgsInOut.Sigma_xz)
+#define k_Sigma_yz_pr SIGMA_ACCESS(ArgsInOut.Sigma_yz)
+#define k_Sigma_xx_pr SIGMA_ACCESS(ArgsInOut.Sigma_xx)
+#define k_Sigma_yy_pr SIGMA_ACCESS(ArgsInOut.Sigma_yy)
+#define k_Sigma_zz_pr SIGMA_ACCESS(ArgsInOut.Sigma_zz)
 #define k_Pressure_pr (ArgsInOut.Pressure)
 #define k_SqrAcc_pr (ArgsInOut.SqrAcc)
 #define k_SensorOutput_pr (ArgsOut.SensorOutput)
