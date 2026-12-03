@@ -72,6 +72,65 @@
 // Metal limits a kernel to 31 buffer parameters. The host binds each array to the struct entry with the same name,
 // reading the order of the [[id(n)]] entries from the kernel source, so these structs are the only place to edit
 // when adding an array.
+// Storage type of the field arrays (prototype of reduced-precision storage to cut memory traffic).
+// The host can define FIELD_STORAGE_HALF or FIELD_STORAGE_BFLOAT16 together with the groups stored in
+// reduced precision: STORE_REDUCED_V (Vx,Vy,Vz and their PML split fields), STORE_REDUCED_SIGMA (stresses and
+// their PML split fields) and STORE_REDUCED_R (memory variables). Arithmetic is unchanged (mexType): values are
+// converted when loaded and rounded when stored. Pressure, SqrAcc and the sensors always stay in mexType.
+// Without these definitions every array is mexType and the kernels are the same as before.
+// Each group can also have a power-of-two storage scale (V_STORE_SCALE, SIGMA_STORE_SCALE, R_STORE_SCALE,
+// stored = value * scale), which keeps values in the range of float16 (the memory variables R are ~1/TauSigma
+// times larger than the stresses).
+#if defined(FIELD_STORAGE_HALF) || defined(FIELD_STORAGE_BFLOAT16)
+#if defined(FIELD_STORAGE_HALF)
+#define FIELD_BITS half
+inline float field_load(half b) { return float(b); }
+inline half field_round(float f) { return half(f); }
+#else
+// bfloat16 kept as the 16 upper bits of a float (round to nearest even), so it does not need MSL 3.1
+#define FIELD_BITS ushort
+inline float field_load(ushort b) { return as_type<float>(uint(b) << 16); }
+inline ushort field_round(float f) { uint u = as_type<uint>(f); u += 0x7FFFu + ((u >> 16) & 1u); return ushort(u >> 16); }
+#endif
+#define DEFINE_FIELD_STORE(_Name, _Scale) \
+struct _Name { \
+	FIELD_BITS v; \
+	inline operator float() const device { return field_load(v) * (1.0f / (_Scale)); } \
+	inline void operator=(float f) device { v = field_round(f * (_Scale)); } \
+	inline void operator+=(float f) device { v = field_round((field_load(v) * (1.0f / (_Scale)) + f) * (_Scale)); } \
+};
+#ifndef V_STORE_SCALE
+#define V_STORE_SCALE 1.0f
+#endif
+#ifndef SIGMA_STORE_SCALE
+#define SIGMA_STORE_SCALE 1.0f
+#endif
+#ifndef R_STORE_SCALE
+#define R_STORE_SCALE 1.0f
+#endif
+DEFINE_FIELD_STORE(field_store_v, V_STORE_SCALE)
+DEFINE_FIELD_STORE(field_store_sigma, SIGMA_STORE_SCALE)
+DEFINE_FIELD_STORE(field_store_r, R_STORE_SCALE)
+#if defined(STORE_REDUCED_V)
+#define V_STORE_T field_store_v
+#endif
+#if defined(STORE_REDUCED_SIGMA)
+#define SIGMA_STORE_T field_store_sigma
+#endif
+#if defined(STORE_REDUCED_R)
+#define R_STORE_T field_store_r
+#endif
+#endif
+#ifndef V_STORE_T
+#define V_STORE_T mexType
+#endif
+#ifndef SIGMA_STORE_T
+#define SIGMA_STORE_T mexType
+#endif
+#ifndef R_STORE_T
+#define R_STORE_T mexType
+#endif
+
 struct FDTD_ArgsIn { // read only
 	const device mexType * LambdaMiuMatOverH [[id(0)]];
 	const device mexType * LambdaMatOverH [[id(1)]];
@@ -91,45 +150,45 @@ struct FDTD_ArgsIn { // read only
 };
 
 struct FDTD_ArgsInOut { // read and write
-	device mexType * V_x_x [[id(0)]];
-	device mexType * V_y_x [[id(1)]];
-	device mexType * V_z_x [[id(2)]];
-	device mexType * V_x_y [[id(3)]];
-	device mexType * V_y_y [[id(4)]];
-	device mexType * V_z_y [[id(5)]];
-	device mexType * V_x_z [[id(6)]];
-	device mexType * V_y_z [[id(7)]];
-	device mexType * V_z_z [[id(8)]];
-	device mexType * Vx [[id(9)]];
-	device mexType * Vy [[id(10)]];
-	device mexType * Vz [[id(11)]];
-	device mexType * Rxx [[id(12)]];
-	device mexType * Ryy [[id(13)]];
-	device mexType * Rzz [[id(14)]];
-	device mexType * Rxy [[id(15)]];
-	device mexType * Rxz [[id(16)]];
-	device mexType * Ryz [[id(17)]];
-	device mexType * Sigma_x_xx [[id(18)]];
-	device mexType * Sigma_y_xx [[id(19)]];
-	device mexType * Sigma_z_xx [[id(20)]];
-	device mexType * Sigma_x_yy [[id(21)]];
-	device mexType * Sigma_y_yy [[id(22)]];
-	device mexType * Sigma_z_yy [[id(23)]];
-	device mexType * Sigma_x_zz [[id(24)]];
-	device mexType * Sigma_y_zz [[id(25)]];
-	device mexType * Sigma_z_zz [[id(26)]];
-	device mexType * Sigma_x_xy [[id(27)]];
-	device mexType * Sigma_y_xy [[id(28)]];
-	device mexType * Sigma_x_xz [[id(29)]];
-	device mexType * Sigma_z_xz [[id(30)]];
-	device mexType * Sigma_y_yz [[id(31)]];
-	device mexType * Sigma_z_yz [[id(32)]];
-	device mexType * Sigma_xy [[id(33)]];
-	device mexType * Sigma_xz [[id(34)]];
-	device mexType * Sigma_yz [[id(35)]];
-	device mexType * Sigma_xx [[id(36)]];
-	device mexType * Sigma_yy [[id(37)]];
-	device mexType * Sigma_zz [[id(38)]];
+	device V_STORE_T * V_x_x [[id(0)]];
+	device V_STORE_T * V_y_x [[id(1)]];
+	device V_STORE_T * V_z_x [[id(2)]];
+	device V_STORE_T * V_x_y [[id(3)]];
+	device V_STORE_T * V_y_y [[id(4)]];
+	device V_STORE_T * V_z_y [[id(5)]];
+	device V_STORE_T * V_x_z [[id(6)]];
+	device V_STORE_T * V_y_z [[id(7)]];
+	device V_STORE_T * V_z_z [[id(8)]];
+	device V_STORE_T * Vx [[id(9)]];
+	device V_STORE_T * Vy [[id(10)]];
+	device V_STORE_T * Vz [[id(11)]];
+	device R_STORE_T * Rxx [[id(12)]];
+	device R_STORE_T * Ryy [[id(13)]];
+	device R_STORE_T * Rzz [[id(14)]];
+	device R_STORE_T * Rxy [[id(15)]];
+	device R_STORE_T * Rxz [[id(16)]];
+	device R_STORE_T * Ryz [[id(17)]];
+	device SIGMA_STORE_T * Sigma_x_xx [[id(18)]];
+	device SIGMA_STORE_T * Sigma_y_xx [[id(19)]];
+	device SIGMA_STORE_T * Sigma_z_xx [[id(20)]];
+	device SIGMA_STORE_T * Sigma_x_yy [[id(21)]];
+	device SIGMA_STORE_T * Sigma_y_yy [[id(22)]];
+	device SIGMA_STORE_T * Sigma_z_yy [[id(23)]];
+	device SIGMA_STORE_T * Sigma_x_zz [[id(24)]];
+	device SIGMA_STORE_T * Sigma_y_zz [[id(25)]];
+	device SIGMA_STORE_T * Sigma_z_zz [[id(26)]];
+	device SIGMA_STORE_T * Sigma_x_xy [[id(27)]];
+	device SIGMA_STORE_T * Sigma_y_xy [[id(28)]];
+	device SIGMA_STORE_T * Sigma_x_xz [[id(29)]];
+	device SIGMA_STORE_T * Sigma_z_xz [[id(30)]];
+	device SIGMA_STORE_T * Sigma_y_yz [[id(31)]];
+	device SIGMA_STORE_T * Sigma_z_yz [[id(32)]];
+	device SIGMA_STORE_T * Sigma_xy [[id(33)]];
+	device SIGMA_STORE_T * Sigma_xz [[id(34)]];
+	device SIGMA_STORE_T * Sigma_yz [[id(35)]];
+	device SIGMA_STORE_T * Sigma_xx [[id(36)]];
+	device SIGMA_STORE_T * Sigma_yy [[id(37)]];
+	device SIGMA_STORE_T * Sigma_zz [[id(38)]];
 	device mexType * Pressure [[id(39)]];
 	device mexType * SqrAcc [[id(40)]];
 };

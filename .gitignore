@@ -292,3 +292,8 @@ ref_main/skull_Metal.npz
 ref_main/stress_Metal.npz
 ref_main/water_Metal.npz
 ref_main/environment_Metal.json
+
+# Metal profiling outputs (MetalRooflineProfile.py)
+PerformanceTest/profiles/
+*.gputrace
+*.trace

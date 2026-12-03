@@ -80,6 +80,9 @@ class PropagationModel:
                                          SILENT=0,
                                          QCorrection=1.0,
                                          ReflectorMask=None,
+                                         FieldStorage='float32',
+                                         FieldStorageGroups=('V','Sigma','R'),
+                                         FieldScaling=None,
                                          ManualGroupSize=np.array([-1,-1,-1]).astype(np.int32),
                                          ManualLocalSize=np.array([-1,-1,-1]).astype(np.int32)):
         '''
@@ -99,6 +102,14 @@ class PropagationModel:
         Cartesian square coordinate system.
 
         WE USE SI convention! meters, seconds, meters/s, Pa,kg/m^3, etc, for units.
+
+        Reduced-precision field storage (prototype, Metal backend only):
+        FieldStorage ('float32', 'float16' or 'bfloat16') selects how the field arrays of FieldStorageGroups
+        (subset of 'V', 'Sigma', 'R') are stored in GPU memory; arithmetic stays in single precision.
+        FieldScaling (None = automatic, True only for reduced storage) solves the problem in scaled units,
+        V' = A*Z0*V and Sigma' = A*Sigma (Z0 = impedance of material 0, A = power of 2 that brings the source
+        amplitude to ~1), so velocities and stresses are both of order 1, which float16 needs. Outputs are
+        returned in SI units in all cases.
         Version 4.0. We use now the rotated staggered grid to better model liquid-solids interfaces
         Saenger, Erik H., Norbert Gold, and Serge A. Shapiro.
         "Modeling the propagation of elastic waves using a modified finite-difference grid."
@@ -282,6 +293,41 @@ class PropagationModel:
 
         InvRhoMatH =1.0/RhoMat/h
 
+        if FieldStorage not in ['float32','float16','bfloat16']:
+            raise ValueError('FieldStorage must be float32, float16 or bfloat16')
+        if FieldStorage!='float32' and COMPUTING_BACKEND!=3:
+            raise ValueError('Reduced-precision FieldStorage is only implemented for the Metal backend')
+        if FieldScaling is None:
+            FieldScaling = FieldStorage!='float32'
+        # factors that convert the scaled fields back to SI units (1 when the problem is not scaled)
+        FactorV = 1.0
+        FactorSigma = 1.0
+        StorageScales = {}
+        if FieldScaling:
+            # The equations are linear: with V' = A*Z0*V and Sigma' = A*Sigma, the stress update uses
+            # (material constants)/Z0 and the velocity update Z0/rho, and the sources are multiplied by A*Z0
+            # (particle velocity) or A (stress). A and Z0 are rounded to powers of 2, so the scaling is exact.
+            Z0 = 2.0**np.round(np.log2(MaterialProperties[0,0]*MaterialProperties[0,1]))
+            OMax = max([np.abs(np.asarray(O)).max() for O in ([Ox] if TypeSource>=2 else [Ox,Oy,Oz])])
+            SourcePeak = np.abs(SourceFunctions).max()*OMax
+            if TypeSource<2:
+                SourcePeak*=Z0 # peak of V' for A=1
+            A = 2.0**np.round(-np.log2(SourcePeak)) if SourcePeak>0 else 1.0
+            FactorV = A*Z0
+            FactorSigma = A
+            SourceFunctions = SourceFunctions*(FactorV if TypeSource<2 else FactorSigma)
+            LambdaMiuMatOverH = LambdaMiuMatOverH/Z0
+            LambdaMatOverH = LambdaMatOverH/Z0
+            MiuMatOverH = MiuMatOverH/Z0
+            InvRhoMatH = InvRhoMatH*Z0
+            # the memory variables R are rates of stress, ~ Tau/TauSigma times the stresses: they are stored
+            # with their own power-of-2 scale (a storage scale only, the equations are not changed)
+            RMag = np.max(np.maximum(np.abs(TauLong),np.abs(TauShear))*np.abs(OneOverTauSigma))
+            if RMag>0:
+                StorageScales['R'] = 2.0**np.round(-np.log2(RMag))
+            print('Field scaling: Z0 = 2^%i, A = 2^%i, R storage scale = 2^%i' %
+                  (np.log2(Z0), np.log2(A), np.log2(StorageScales.get('R',1.0))))
+
         #%% the sensors are easy, just pass the indexes that need to be observed
         # IndexSensorMap is the Fortran-order (column-major) linear index of each sensor, in that order; callers
         # (e.g. BabelBrain) decode it with this convention. nonzero of the transposed view gives the same order
@@ -383,6 +429,9 @@ class PropagationModel:
         InputParam['DefaultGPUDeviceNumber']=np.uint32(DefaultGPUDeviceNumber)
         InputParam['ManualGroupSize']=ManualGroupSize
         InputParam['ManualLocalSize']=ManualLocalSize
+        InputParam['FieldStorage']=FieldStorage
+        InputParam['FieldStorageGroups']=tuple(FieldStorageGroups)
+        InputParam['FieldStorageScales']=StorageScales
         if ReflectorMask is not None:
             print('Using ReflectorMask')
             InputParam['ReflectorMask']=np.asarray(ReflectorMask,np.uint32)
@@ -415,6 +464,26 @@ class PropagationModel:
         print ('Matrix size= %i x %i x %i , spatial resolution = %g, time steps = %i, temporal step = %g, total sonication length %g ' %(N1,N2,N3,h,TimeVector.size,dt,DurationSimulation))
 
         SensorOutput_orig,V,RMSValue,Snapshots_orig=self.ExecuteSimulation(InputParam,COMPUTING_BACKEND)# This will be executed either locally or remotely using Pyro4
+
+        if FieldScaling:
+            # back to SI units: Pressure is the time integral of div(V), so it scales as V
+            def _Factor(Key):
+                return FactorSigma if Key.startswith('Sigma') else FactorV
+            for key,index in IndexSensorMaps.items():
+                if index>=0:
+                    SensorOutput_orig[:,:,index]/=_Factor(key)
+            for key,index in IndexRMSMaps.items():
+                if index<0:
+                    continue
+                f=_Factor(key)
+                if SelRMSorPeak in [1,3]:
+                    RMSValue[:,:,:,index,0]/=f*f # sum of squares
+                elif SelRMSorPeak==2:
+                    RMSValue[:,:,:,index,0]/=f # peak
+                if SelRMSorPeak==3:
+                    RMSValue[:,:,:,index,1]/=f # peak
+            for key in V:
+                V[key]/=_Factor(key)
 
         for n in range(len(SnapShots)):
             SnapShots[n]['V']=np.squeeze(Snapshots_orig[:,:,n])

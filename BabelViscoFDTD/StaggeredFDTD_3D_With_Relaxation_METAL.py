@@ -21,6 +21,36 @@ import gc
 
 mc = None
 
+# Reduced-precision storage of the field arrays (prototype, see kernelparamsMetal.h)
+FIELD_STORAGE_DEFINE = {'float16':'FIELD_STORAGE_HALF', 'bfloat16':'FIELD_STORAGE_BFLOAT16'}
+FIELD_STORAGE_GROUPS = ('V','Sigma','R')
+
+def FieldGroup(Name):
+    '''Storage group of a field array (None for arrays that always stay in single precision)'''
+    if Name in ['Vx','Vy','Vz'] or re.fullmatch(r'V_[xyz]_[xyz]',Name):
+        return 'V'
+    if Name.startswith('Sigma_'):
+        return 'Sigma'
+    if re.fullmatch(r'R[xyz]{2}',Name):
+        return 'R'
+    return None
+
+def ToStorage(Values, Storage):
+    '''float32 values -> array with the bit layout of the storage type'''
+    Values = np.asarray(Values, np.float32)
+    if Storage == 'float16':
+        return Values.astype(np.float16)
+    U = Values.view(np.uint32).astype(np.uint64)
+    return ((U + 0x7FFF + ((U >> 16) & 1)) >> 16).astype(np.uint16) # round to nearest even, as the kernels
+
+def FromStorage(Buffer, Storage, Count):
+    '''Metal buffer with Count values of the storage type -> float32 array'''
+    if Storage == 'float16':
+        return np.frombuffer(Buffer, dtype=np.float16)[:Count].astype(np.float32)
+    if Storage == 'bfloat16':
+        return (np.frombuffer(Buffer, dtype=np.uint16)[:Count].astype(np.uint32) << 16).view(np.float32)
+    return np.frombuffer(Buffer, dtype=np.float32)[:Count]
+
 def ListDevices():
     import metalcomputebabel 
     devicesIDs=[]
@@ -57,6 +87,13 @@ class StaggeredFDTD_3D_With_Relaxation_METAL_MetalCompute(StaggeredFDTD_3D_With_
         self.bUseSingleKernel = False
         # threads per threadgroup for each kernel (0 = largest size supported by the kernel)
         self.ThreadsPerGroup = {}
+        self.FieldStorage = str(arguments.get('FieldStorage', 'float32'))
+        self.FieldStorageGroups = tuple(arguments.get('FieldStorageGroups', FIELD_STORAGE_GROUPS))
+        self.FieldStorageScales = dict(arguments.get('FieldStorageScales', {}))
+        if self.FieldStorage not in ['float32'] + list(FIELD_STORAGE_DEFINE):
+            raise ValueError('FieldStorage must be float32, float16 or bfloat16')
+        if not set(self.FieldStorageGroups) <= set(FIELD_STORAGE_GROUPS):
+            raise ValueError('FieldStorageGroups must be a subset of %s' % (FIELD_STORAGE_GROUPS,))
         super().__init__(arguments, extra_params)
         
     def _PostInitScript(self, arguments, extra_params):
@@ -81,6 +118,15 @@ class StaggeredFDTD_3D_With_Relaxation_METAL_MetalCompute(StaggeredFDTD_3D_With_
             print('Using 64-bit indexing in GPU kernels')
             SCode.append("#define METAL_INDEX64\n")
         SCode.append("#define MAX_SIZE_PML 101\n")
+        if self.FieldStorage != 'float32':
+            if extra_params['td'] != 'float':
+                raise ValueError('Reduced-precision field storage requires single precision')
+            print('Field storage %s for groups %s' % (self.FieldStorage, self.FieldStorageGroups))
+            SCode.append("#define %s\n" % FIELD_STORAGE_DEFINE[self.FieldStorage])
+            for g in self.FieldStorageGroups:
+                SCode.append("#define STORE_REDUCED_%s\n" % g.upper())
+            for g,Scale in self.FieldStorageScales.items():
+                SCode.append("#define %s_STORE_SCALE %sf\n" % (g.upper(), repr(float(Scale))))
         extra_params['SCode'] = SCode
         self._FoldReflectorMask(arguments)
         self.ctx = mc.Device(n)
@@ -111,11 +157,21 @@ class StaggeredFDTD_3D_With_Relaxation_METAL_MetalCompute(StaggeredFDTD_3D_With_
         SCode.append(res)   
 
 
+    def _StorageOf(self, Name):
+        '''Storage type of an array: float16/bfloat16 for the reduced field groups, otherwise float32'''
+        if self.FieldStorage != 'float32' and FieldGroup(Name) in self.FieldStorageGroups:
+            return self.FieldStorage
+        return 'float32'
+
+    def _StorageDType(self, Name, dtype):
+        Storage = self._StorageOf(Name)
+        return {'float16':np.float16, 'bfloat16':np.uint16}.get(Storage, dtype)
+
     def _ownGpuCalloc(self, Name,td,dims,ArraysGPUOp):
         if Name == "Snapshots": # not used by the Metal kernels
             return
         print("Allocating for", Name, dims, "elements")
-        self._ArraySpecs[Name] = (int(dims), np.float32 if td == "float" else np.uint32, None)
+        self._ArraySpecs[Name] = (int(dims), self._StorageDType(Name, np.float32 if td == "float" else np.uint32), None)
 
     def _CreateAndCopyFromMXVarOnGPU(self, Name,ArraysGPUOp,ArrayResCPU,flags=[]):
         Host = self._HostArray(Name, ArrayResCPU)
@@ -127,6 +183,7 @@ class StaggeredFDTD_3D_With_Relaxation_METAL_MetalCompute(StaggeredFDTD_3D_With_
         if Name in ['SensorOutput','SqrAcc']: # outputs start at zero; ArrayResCPU holds all the host outputs
             Host = None
             self._Outputs = ArrayResCPU
+        dtype = self._StorageDType(Name, dtype)
         self._ArraySpecs[Name] = (int(ArrayResCPU[Name].size if Host is None else Host.size), dtype, Host)
 
     def _PreExecuteScript(self, arguments, ArraysGPUOp, outparams):
@@ -162,7 +219,9 @@ class StaggeredFDTD_3D_With_Relaxation_METAL_MetalCompute(StaggeredFDTD_3D_With_
         '''Buffer with the data of a host array in C order. On Apple Silicon, page-aligned arrays (every
         NumPy array of more than a few pages) are shared with the GPU without a copy; others are copied.'''
         Flat = Host.reshape(-1) # a view for C-contiguous arrays
-        if Flat.dtype != dtype:
+        if dtype == np.uint16: # bfloat16 storage
+            Flat = ToStorage(Flat, 'bfloat16')
+        elif Flat.dtype != dtype:
             Flat = Flat.astype(dtype)
         return self.ctx.buffer(Flat, copy=None)
 
@@ -307,7 +366,7 @@ class StaggeredFDTD_3D_With_Relaxation_METAL_MetalCompute(StaggeredFDTD_3D_With_
             if i in self._Aliased:
                 continue
             sz=ArrayResCPU[i].shape
-            Buffer=np.frombuffer(self.gpu_arrays[i],dtype=np.float32)[:ArrayResCPU[i].size * self.ZoneCount]
+            Buffer=FromStorage(self.gpu_arrays[i],self._StorageOf(i),ArrayResCPU[i].size * self.ZoneCount)
             Buffer=Buffer.reshape((self.ZoneCount,)+sz)
             ArrayResCPU[i][:,:,:] = np.sum(Buffer,axis=0)/self.ZoneCount
 
