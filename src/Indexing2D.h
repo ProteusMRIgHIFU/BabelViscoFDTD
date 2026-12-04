@@ -213,6 +213,31 @@ typedef _PT tIndex ;
 #define DXDThp_J 		(IsOnLowPML_J(j) ? DXDTminushp_pr[jPML(j)] : DXDTminus_pr[jPML(j)] )
 #endif
 
+// ---- Convolutional PML (USE_CPML), see Indexing.h ----
+// The PML profile arrays carry the CPML coefficients b (InvDXDT*) and a (DXDT*)
+#define CPML_B_I  InvDXDT_I
+#define CPML_A_I  DXDT_I
+#define CPML_B_J  InvDXDT_J
+#define CPML_A_J  DXDT_J
+#define CPML_Bh_I InvDXDThp_I
+#define CPML_Ah_I DXDThp_I
+#define CPML_Bh_J InvDXDThp_J
+#define CPML_Ah_J DXDThp_J
+
+// 4th-order staggered differences, reduced next to the domain walls exactly as the split-field PML does
+#define CPML_DM_I(_V) (i>1 && i<N1-1 ? CA*(EL(_V,i,j)-EL(_V,i-1,j))-CB*(EL(_V,i+1,j)-EL(_V,i-2,j)) : \
+                       (i>0 && i<N1 ? EL(_V,i,j)-EL(_V,i-1,j) : 0))
+#define CPML_DM_J(_V) (j>1 && j<N2-1 ? CA*(EL(_V,i,j)-EL(_V,i,j-1))-CB*(EL(_V,i,j+1)-EL(_V,i,j-2)) : \
+                       (j>0 && j<N2 ? EL(_V,i,j)-EL(_V,i,j-1) : 0))
+#define CPML_DP_I(_V) (i>0 && i<N1-2 ? CA*(EL(_V,i+1,j)-EL(_V,i,j))-CB*(EL(_V,i+2,j)-EL(_V,i-1,j)) : \
+                       (i<N1-1 ? EL(_V,i+1,j)-EL(_V,i,j) : 0))
+#define CPML_DP_J(_V) (j>0 && j<N2-2 ? CA*(EL(_V,i,j+1)-EL(_V,i,j))-CB*(EL(_V,i,j+2)-EL(_V,i,j-1)) : \
+                       (j<N2-1 ? EL(_V,i,j+1)-EL(_V,i,j) : 0))
+
+// psi update of the derivative _D (PML-shell array _Psi), only inside the slab of its direction
+#define CPML_STRETCH(_D,_Psi,_InSlab,_B,_A) \
+	if (_InSlab) { _PT _ip=Ind_##_Psi(i,j); mexType _ps=(_B)*ELD(_Psi,_ip)+(_A)*(_D); ELD(_Psi,_ip)=_ps; _D+=_ps; }
+
 #define MASK_Vx   			0x0000000001
 #define MASK_Vy   			0x0000000002
 #define MASK_Sigmaxx    	0x0000000004

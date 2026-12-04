@@ -3,6 +3,9 @@
 if (i>=N1 || j >=N2  )
 	return;
 #endif
+#if defined(USE_CPML)
+#include "StressKernel2DCPML.h"
+#else
 	
 	mexType Diff;
 	mexType Diff2;
@@ -323,3 +326,4 @@ for ( CurZone=0;CurZone<ZoneCount;CurZone++)
     }
 
   }
+#endif // USE_CPML

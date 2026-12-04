@@ -51,6 +51,8 @@ class PropagationModel2D:
                                          AlphaCFL=0.99,
                                          NDelta=12,
                                          ReflectionLimit=1.0000e-05,
+                                         PMLType='split',
+                                         CPMLAlphaMax=None,
                                          IntervalSnapshots=-1,
                                          COMPUTING_BACKEND=1,
                                          USE_SINGLE=True,
@@ -141,6 +143,10 @@ class PropagationModel2D:
         For the default values for the PML, reead below in the code and be
         cautious when modifying them, since your simulation mat get a lot of
         dispersion or reflections.
+
+        PMLType: 'split' (split-field PML, default) or 'cpml' (convolutional PML, less memory traffic and no
+        reflection when the layer medium is attenuating); CPMLAlphaMax (1/s, None = pi*Frequency) is its
+        complex-frequency-shift parameter. Same meaning as in StaggeredFDTD_3D_with_relaxation.
 
         '''
 
@@ -253,10 +259,31 @@ class PropagationModel2D:
         Dx[0:NDelta,0]=np.flipud(ddx).flatten()
         Dxhp[0:NDelta,0]=np.flipud(ddxhp).flatten()
 
-        InvDXDTplus=1.0/(1.0/dt + Dx/2)
-        DXDTminus=(1.0/dt - Dx/2)
-        InvDXDTplushp=1.0/(1.0/dt + Dxhp/2)
-        DXDTminushp=(1.0/dt - Dxhp/2)
+        if PMLType not in ['split','cpml']:
+            raise ValueError("PMLType must be 'split' or 'cpml'")
+        if PMLType=='split':
+            InvDXDTplus=1.0/(1.0/dt + Dx/2)
+            DXDTminus=(1.0/dt - Dx/2)
+            InvDXDTplushp=1.0/(1.0/dt + Dxhp/2)
+            DXDTminushp=(1.0/dt - Dxhp/2)
+        else:
+            # convolutional PML: the same arrays carry the coefficients b (InvDXDT*) and a (DXDT*), see
+            # Indexing2D.h and the PMLType notes of PropagationModel.StaggeredFDTD_3D_with_relaxation
+            if CPMLAlphaMax is None:
+                CPMLAlphaMax=np.pi*Frequency
+            Depth=np.zeros((NDelta+1,1))
+            Depthhp=np.zeros((NDelta+1,1))
+            Depth[0:NDelta,0]=np.flipud(np.arange(1,NDelta+1)*h/delta)
+            Depthhp[0:NDelta,0]=np.flipud((np.arange(1,NDelta+1)-0.5)*h/delta)
+            def _CPMLCoefficients(d,RelDepth):
+                alpha=np.where(d>0,CPMLAlphaMax*(1.0-RelDepth),0.0)
+                b=np.exp(-(d+alpha)*dt)
+                a=np.zeros_like(d)
+                Sel=(d+alpha)>0
+                a[Sel]=d[Sel]/(d[Sel]+alpha[Sel])*(b[Sel]-1.0)
+                return b,a
+            InvDXDTplus,DXDTminus=_CPMLCoefficients(Dx,Depth)
+            InvDXDTplushp,DXDTminushp=_CPMLCoefficients(Dxhp,Depthhp)
         #%%%%%%%%%%%%%%%% Perfect Matched Layer
 
 
@@ -355,6 +382,7 @@ class PropagationModel2D:
         InputParam['SourceMap']=np.asarray(SourceMap,np.uint32)
         InputParam['SnapshotsPos']=np.uint32(SnapshotsPos)
         InputParam['PMLThickness']=np.uint32(NDelta)
+        InputParam['UseCPML']=np.uint32(PMLType=='cpml')
         InputParam['SelRMSorPeak']=np.uint32(SelRMSorPeak)
         InputParam['SelMapsRMSPeak']=np.uint32(SelMapsRMSPeak)
         InputParam['SensorSubSampling']=np.uint32(SensorSubSampling)

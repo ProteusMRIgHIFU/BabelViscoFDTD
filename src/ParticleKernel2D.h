@@ -3,6 +3,9 @@
 if (i>=N1 || j >=N2  )
 	return;
 #endif
+#if defined(USE_CPML)
+#include "ParticleKernel2DCPML.h"
+#else
 	_PT source;
 	mexType value;
 	mexType AvgInvRhoI;
@@ -166,3 +169,4 @@ _PT  CurZone;
 		}
 		
 		
+#endif // USE_CPML
