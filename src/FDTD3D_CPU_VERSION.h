@@ -93,6 +93,29 @@
 		//********************************
 		//First we do the constrains tensors
 		//********************************
+		if (bUseCPML)
+		{
+		#pragma omp parallel for private(jj,kk,CurZone)
+		for(ii=0; ii<N1; ii++)
+		{
+			_PT i= (_PT)ii;
+			for(jj=0; jj<N2; jj++)
+			{
+				_PT j= (_PT)jj;
+				for(kk=0; kk<N3; kk++)
+				{
+					_PT k= (_PT)kk;
+
+					#define USE_CPML
+					#include "StressKernel.h"
+					#undef USE_CPML
+
+				}
+			}
+		}
+		}
+		else
+		{
 		#pragma omp parallel for private(jj,kk,CurZone)
 		for(ii=0; ii<N1; ii++)
 		{
@@ -108,6 +131,7 @@
 
 				}
 			}
+		}
 		}
 		// PRINTF("After stress\n")
 		#ifdef CHECK_FOR_NANs
@@ -148,6 +172,28 @@
 			//********************************
 			//Then we do the particle displacements
 			//********************************
+			if (bUseCPML)
+			{
+			#pragma omp parallel for private(jj,kk,CurZone)
+			for(ii=0; ii<N1; ii++)
+			{
+				_PT i= (_PT)ii;
+				for(jj=0; jj<N2; jj++)
+				{
+					_PT j= (_PT)jj;
+					for(kk=0; kk<N3; kk++)
+					{
+						_PT k= (_PT)kk;
+						#define USE_CPML
+						#include "ParticleKernel.h"
+						#undef USE_CPML
+
+					}
+				}
+			}
+			}
+			else
+			{
 			#pragma omp parallel for private(jj,kk,CurZone)
 			for(ii=0; ii<N1; ii++)
 			{
@@ -162,6 +208,7 @@
 
 					}
 				}
+			}
 			}
 			// PRINTF("After particle\n")
 

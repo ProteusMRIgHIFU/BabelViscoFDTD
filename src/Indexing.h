@@ -283,6 +283,45 @@ typedef _PT tIndex ;
 #define DXDThp_K 		(IsOnLowPML_K(k) ? DXDTminushp_pr[kPML(k)] : DXDTminus_pr[kPML(k)])
 #endif
 
+// ---- Convolutional PML (USE_CPML) ----
+// In CPML mode the host fills the four PML profile arrays with the coefficients of the recursive convolution
+// psi = b*psi + a*D (Roden and Gedney 2000; Komatitsch and Martin 2007, kappa=1) instead of the split-field ones:
+// InvDXDTplus -> b and DXDTminus -> a at the integer nodes, InvDXDTplushp -> b and DXDTminushp -> a at the half
+// nodes. The _I/_J/_K and hp selections are the same as the split-field ones, so the profiles stay aligned.
+#define CPML_B_I  InvDXDT_I
+#define CPML_A_I  DXDT_I
+#define CPML_B_J  InvDXDT_J
+#define CPML_A_J  DXDT_J
+#define CPML_B_K  InvDXDT_K
+#define CPML_A_K  DXDT_K
+#define CPML_Bh_I InvDXDThp_I
+#define CPML_Ah_I DXDThp_I
+#define CPML_Bh_J InvDXDThp_J
+#define CPML_Ah_J DXDThp_J
+#define CPML_Bh_K InvDXDThp_K
+#define CPML_Ah_K DXDThp_K
+
+// 4th-order staggered differences, reduced to 2nd order (or zero) next to the domain walls exactly as the
+// split-field PML does. M: backward difference (V at i, i-1), P: forward difference (V at i+1, i).
+// In the interior they are the same expressions as the main kernels.
+#define CPML_DM_I(_V) (i>1 && i<N1-1 ? CA*(EL(_V,i,j,k)-EL(_V,i-1,j,k))-CB*(EL(_V,i+1,j,k)-EL(_V,i-2,j,k)) : \
+                       (i>0 && i<N1 ? EL(_V,i,j,k)-EL(_V,i-1,j,k) : 0))
+#define CPML_DM_J(_V) (j>1 && j<N2-1 ? CA*(EL(_V,i,j,k)-EL(_V,i,j-1,k))-CB*(EL(_V,i,j+1,k)-EL(_V,i,j-2,k)) : \
+                       (j>0 && j<N2 ? EL(_V,i,j,k)-EL(_V,i,j-1,k) : 0))
+#define CPML_DM_K(_V) (k>1 && k<N3-1 ? CA*(EL(_V,i,j,k)-EL(_V,i,j,k-1))-CB*(EL(_V,i,j,k+1)-EL(_V,i,j,k-2)) : \
+                       (k>0 && k<N3 ? EL(_V,i,j,k)-EL(_V,i,j,k-1) : 0))
+#define CPML_DP_I(_V) (i>0 && i<N1-2 ? CA*(EL(_V,i+1,j,k)-EL(_V,i,j,k))-CB*(EL(_V,i+2,j,k)-EL(_V,i-1,j,k)) : \
+                       (i<N1-1 ? EL(_V,i+1,j,k)-EL(_V,i,j,k) : 0))
+#define CPML_DP_J(_V) (j>0 && j<N2-2 ? CA*(EL(_V,i,j+1,k)-EL(_V,i,j,k))-CB*(EL(_V,i,j+2,k)-EL(_V,i,j-1,k)) : \
+                       (j<N2-1 ? EL(_V,i,j+1,k)-EL(_V,i,j,k) : 0))
+#define CPML_DP_K(_V) (k>0 && k<N3-2 ? CA*(EL(_V,i,j,k+1)-EL(_V,i,j,k))-CB*(EL(_V,i,j,k+2)-EL(_V,i,j,k-1)) : \
+                       (k<N3-1 ? EL(_V,i,j,k+1)-EL(_V,i,j,k) : 0))
+
+// psi update of the derivative _D, stored in the PML-shell array _Psi, done only inside the slab of its direction
+// (elsewhere the damping is zero and psi stays zero, so the array is not touched)
+#define CPML_STRETCH(_D,_Psi,_InSlab,_B,_A) \
+	if (_InSlab) { _PT _ip=Ind_##_Psi(i,j,k); mexType _ps=(_B)*ELD(_Psi,_ip)+(_A)*(_D); ELD(_Psi,_ip)=_ps; _D+=_ps; }
+
 #define MASK_Vx   		0x0000000001
 #define MASK_Vy   		0x0000000002
 #define MASK_Vz   		0x0000000004

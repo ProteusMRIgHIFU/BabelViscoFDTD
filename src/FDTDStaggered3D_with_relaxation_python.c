@@ -363,6 +363,19 @@ static PyObject *mexFunction(PyObject *self, PyObject *args)
 
 	///// PML conditions, you truly do not want to modify this, the smallest error and you got a nasty field.
 	INHOST(PML_Thickness)=*GET_DATA_UINT32_PR(PMLThickness);
+	// optional: 1 selects the convolutional PML (StressKernelCPML.h, ParticleKernelCPML.h)
+	unsigned int bUseCPML=0;
+	{
+		PyObject * _UseCPML=PyDict_GetItemString((PyObject*)py_argDict, "UseCPML");
+		if (_UseCPML!=NULL)
+		{
+			PyObject * _Val=PyNumber_Long(_UseCPML);
+			if (_Val==NULL)
+				ERROR_STRING("UseCPML must be a number");
+			bUseCPML=(unsigned int)PyLong_AsUnsignedLong(_Val);
+			Py_DECREF(_Val);
+		}
+	}
 	unsigned int INHOST(Limit_I_low_PML)=INHOST(PML_Thickness)-1;
 	unsigned int INHOST(Limit_I_up_PML)=INHOST(N1)-INHOST(PML_Thickness);
 	unsigned int INHOST(Limit_J_low_PML)=INHOST(PML_Thickness)-1;

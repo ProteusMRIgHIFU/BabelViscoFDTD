@@ -57,6 +57,9 @@ k+=Limit_K_up_PML;
 if (i>=N1 || j >=N2  || k>=N3)
 	return;
 #endif
+#if defined(USE_CPML)
+#include "StressKernelCPML.h"
+#else
 	
 #if defined(_ST_PML)
 	mexType Diff;
@@ -668,3 +671,4 @@ for ( CurZone=0;CurZone<ZoneCount;CurZone++)
  #endif
 
 
+#endif // USE_CPML

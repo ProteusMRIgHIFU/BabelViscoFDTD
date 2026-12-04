@@ -75,6 +75,9 @@ class StaggeredFDTD_3D_With_Relaxation_BASE():
         
         
         SCode = extra_params["SCode"]
+        bUseCPML = int(arguments['UseCPML']) if 'UseCPML' in arguments else 0
+        if bUseCPML:
+            SCode.append("#define USE_CPML\n")
         with open(index_src) as f:
             SCode+=f.readlines()
         
@@ -151,7 +154,12 @@ class StaggeredFDTD_3D_With_Relaxation_BASE():
         for k in ['V_x_z','V_y_z','V_z_z']:
             self._ownGpuCalloc(k,td,outparams['SizePMLzp1']*outparams['ZoneCount'],ArraysGPUOp)
         for k in ['Sigma_x_xx','Sigma_y_xx','Sigma_z_xx','Sigma_x_yy','Sigma_y_yy','Sigma_z_yy','Sigma_x_zz','Sigma_y_zz','Sigma_z_zz']:
-            self._ownGpuCalloc(k,td,outparams['SizePML']*outparams['ZoneCount'],ArraysGPUOp)
+            if bUseCPML and k not in ['Sigma_x_xx','Sigma_y_yy','Sigma_z_zz']:
+                # the CPML keeps one memory variable per derivative (see StressKernelCPML.h); the other
+                # normal split fields are never accessed
+                self._ownGpuCalloc(k,td,1,ArraysGPUOp)
+            else:
+                self._ownGpuCalloc(k,td,outparams['SizePML']*outparams['ZoneCount'],ArraysGPUOp)
         for k in ['Sigma_x_xy','Sigma_y_xy','Sigma_x_xz','Sigma_z_xz','Sigma_y_yz','Sigma_z_yz']:
             self._ownGpuCalloc(k,td,outparams['SizePMLxp1yp1zp1']*outparams['ZoneCount'],ArraysGPUOp)
         for k in ['Rxx','Ryy','Rzz']:

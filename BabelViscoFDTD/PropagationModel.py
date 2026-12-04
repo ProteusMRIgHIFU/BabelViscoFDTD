@@ -61,6 +61,8 @@ class PropagationModel:
                                          AlphaCFL=0.99,
                                          NDelta=12,
                                          ReflectionLimit=1.0000e-05,
+                                         PMLType='split',
+                                         CPMLAlphaMax=None,
                                          IntervalSnapshots=-1,
                                          COMPUTING_BACKEND=1,
                                          USE_SINGLE=True,
@@ -113,6 +115,14 @@ class PropagationModel:
         returned in SI units in all cases.
         FieldStochasticRounding (subset of FieldStorageGroups) uses stochastic rounding instead of rounding to
         nearest when those groups are stored, so rounding errors do not accumulate as a bias.
+
+        PMLType selects the absorbing layer: 'split' (split-field PML of Collino and Tsogka, the default) or
+        'cpml' (convolutional PML, Roden and Gedney 2000; Komatitsch and Martin 2007, with kappa=1). Both use
+        the same NDelta thickness and the same quadratic damping profile set by ReflectionLimit. The CPML
+        keeps only one memory variable per spatial derivative and updates it only inside the slab of its
+        direction, so it moves much less memory per PML cell; PML cells also use the same (viscoelastic)
+        constitutive update as the interior. CPMLAlphaMax (1/s) is the complex-frequency-shift parameter at
+        the inner edge of the layer, decreasing linearly to 0 at the outer edge (None = pi*Frequency).
         Version 4.0. We use now the rotated staggered grid to better model liquid-solids interfaces
         Saenger, Erik H., Norbert Gold, and Serge A. Shapiro.
         "Modeling the propagation of elastic waves using a modified finite-difference grid."
@@ -283,10 +293,30 @@ class PropagationModel:
         Dx[0:NDelta,0]=np.flipud(ddx).flatten()
         Dxhp[0:NDelta,0]=np.flipud(ddxhp).flatten()
 
-        InvDXDTplus=1.0/(1.0/dt + Dx/2)
-        DXDTminus=(1.0/dt - Dx/2)
-        InvDXDTplushp=1.0/(1.0/dt + Dxhp/2)
-        DXDTminushp=(1.0/dt - Dxhp/2)
+        if PMLType not in ['split','cpml']:
+            raise ValueError("PMLType must be 'split' or 'cpml'")
+        if PMLType=='split':
+            InvDXDTplus=1.0/(1.0/dt + Dx/2)
+            DXDTminus=(1.0/dt - Dx/2)
+            InvDXDTplushp=1.0/(1.0/dt + Dxhp/2)
+            DXDTminushp=(1.0/dt - Dxhp/2)
+        else:
+            # the same arrays carry the CPML coefficients b (InvDXDT*) and a (DXDT*), see Indexing.h
+            if CPMLAlphaMax is None:
+                CPMLAlphaMax=np.pi*Frequency
+            Depth=np.zeros((NDelta+1,1))
+            Depthhp=np.zeros((NDelta+1,1))
+            Depth[0:NDelta,0]=np.flipud(np.arange(1,NDelta+1)*h/delta)
+            Depthhp[0:NDelta,0]=np.flipud((np.arange(1,NDelta+1)-0.5)*h/delta)
+            def _CPMLCoefficients(d,RelDepth):
+                alpha=np.where(d>0,CPMLAlphaMax*(1.0-RelDepth),0.0)
+                b=np.exp(-(d+alpha)*dt)
+                a=np.zeros_like(d)
+                Sel=(d+alpha)>0
+                a[Sel]=d[Sel]/(d[Sel]+alpha[Sel])*(b[Sel]-1.0)
+                return b,a
+            InvDXDTplus,DXDTminus=_CPMLCoefficients(Dx,Depth)
+            InvDXDTplushp,DXDTminushp=_CPMLCoefficients(Dxhp,Depthhp)
         #%%%%%%%%%%%%%%%% Perfect Matched Layer
 
 
@@ -422,6 +452,7 @@ class PropagationModel:
         InputParam['SourceMap']=np.asarray(SourceMap,np.uint32)
         InputParam['SnapshotsPos']=np.uint32(SnapshotsPos)
         InputParam['PMLThickness']=np.uint32(NDelta)
+        InputParam['UseCPML']=np.uint32(PMLType=='cpml')
         InputParam['SelRMSorPeak']=np.uint32(SelRMSorPeak)
         InputParam['SelMapsRMSPeak']=np.uint32(SelMapsRMSPeak)
         InputParam['SensorSubSampling']=np.uint32(SensorSubSampling)

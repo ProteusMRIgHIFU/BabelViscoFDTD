@@ -57,6 +57,9 @@ k+=Limit_K_up_PML;
 if (i>=N1 || j >=N2  || k>=N3)
 	return;
 #endif
+#if defined(USE_CPML)
+#include "ParticleKernelCPML.h"
+#else
 #if defined(_PR_MAIN)
 	_PT source;
 	mexType value;
@@ -337,3 +340,4 @@ _PT  CurZone;
 
 		
 		
+#endif // USE_CPML

@@ -221,6 +221,7 @@ def main():
     parser.add_argument('--tol', type=float, default=5e-4,
                         help='max difference relative to the peak of each array (Metal vs OpenCL differ by up to ~5e-4)')
     parser.add_argument('--csv', metavar='FILE', help='append --bench results to this CSV file')
+    parser.add_argument('--pml', default='split', choices=['split', 'cpml'], help='PMLType of the --bench runs')
     parser.add_argument('--no-prepare', action='store_true', help='do not regenerate the kernel files from src/')
     args = parser.parse_args()
 
@@ -239,12 +240,13 @@ def main():
         Rows = []
         for N in args.bench:
             S = _Scenario('bench', N, N, N, NumberSteps=args.steps)
+            S['Kw']['PMLType'] = args.pml
             Timings.clear()
             _, Total = RunScenario(S, args.backend, args.gpu)
             Steps = S['NumberSteps']
             Exe = Timings.get('_Execution', np.nan)
             Compile = Timings.get('_InitiateCommands', np.nan) + Timings.get('_CompileKernels', 0.0)
-            print(f"BENCH N={N}^3 steps={Steps} total={Total:.2f}s compile={Compile:.2f}s "
+            print(f"BENCH pml={args.pml} N={N}^3 steps={Steps} total={Total:.2f}s compile={Compile:.2f}s "
                   f"execution={Exe:.3f}s per_step={1e3 * Exe / Steps:.3f}ms Mcells/s={N ** 3 * Steps / Exe / 1e6:.0f}")
             Rows.append({'date': time.strftime('%Y-%m-%d %H:%M:%S'), 'cpu': Info.get('cpu', ''),
                          'gpu_filter': args.gpu, 'backend': args.backend, 'branch': Info.get('branch', ''),
