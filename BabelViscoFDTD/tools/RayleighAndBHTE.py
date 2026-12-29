@@ -55,8 +55,21 @@ KernelCoreSourceBHTE = """
                 {
                     dtp = dt * (Tref - d_input[coord])/(d_output[coord] - d_input[coord]);
 
-                    d_output2[coord] = d_input2[coord] + (1 - pow((float)R1,(float)(Tref-d_input[coord])))     / (- (Tref - d_input[coord])/ dtp * log(R1)) +
-                                   (pow((float)R2,(float)(Tref-d_output[coord])) - 1) / (-(d_output[coord] - Tref)/(dt - dtp) * log(R2));
+                    // If the step starts or ends exactly at Tref, one of the two intervals has no duration
+                    // and adds no dose. Its term is left out, as it would be 0/0 = NaN
+                    if (d_input[coord] == (float)Tref)
+                    {
+                        d_output2[coord] = d_input2[coord] + (pow((float)R2,(float)(Tref-d_output[coord])) - 1) / (-(d_output[coord] - Tref)/(dt - dtp) * log(R2));
+                    }
+                    else if (d_output[coord] == (float)Tref)
+                    {
+                        d_output2[coord] = d_input2[coord] + (1 - pow((float)R1,(float)(Tref-d_input[coord])))     / (- (Tref - d_input[coord])/ dtp * log(R1));
+                    }
+                    else
+                    {
+                        d_output2[coord] = d_input2[coord] + (1 - pow((float)R1,(float)(Tref-d_input[coord])))     / (- (Tref - d_input[coord])/ dtp * log(R1)) +
+                                       (pow((float)R2,(float)(Tref-d_output[coord])) - 1) / (-(d_output[coord] - Tref)/(dt - dtp) * log(R2));
+                    }
                 }
             }
 

@@ -319,6 +319,64 @@ def test_BHTE_source_with_perfusion(spatial_step,set_up_domain,bioheat_exact,com
     
     assert dice_coeff == pytest.approx(1.0, rel=1e-9), f"DICE score is not 1 ({dice_coeff})"
 
+@pytest.mark.parametrize("T_start,T_end", [
+    (42.0, 43.0),   # heating, ends exactly at 43
+    (42.75, 43.0),
+    (43.0, 42.0),   # cooling, starts exactly at 43
+    (43.0, 42.75),
+    (42.0, 44.0),   # crosses 43 without stopping there
+    (44.0, 42.0),
+    (43.0, 44.0),   # does not cross 43
+    (42.0, 42.5),
+])
+def test_BHTE_dose_at_43_degrees(T_start,T_end,computing_backend,get_gpu_device):
+    """Thermal dose of a single time step that starts, ends or passes at the 43 degrees reference temperature"""
+
+    # One voxel goes from T_start to T_end in one step of pure diffusion: 4 of its 6 neighbors
+    # are 2*(T_end-T_start) warmer, and the diffusion coefficient of the step is 1/8
+    T_start,T_end = np.float32(T_start),np.float32(T_end)
+    dt = 1.0
+    c = 4
+    T0 = np.full((9,9,9),T_start,dtype=np.float32)
+    for i,j in ((c-1,c),(c+1,c),(c,c-1),(c,c+1)):
+        T0[i,j,c] = T_start + 2*(T_end - T_start)
+    MaterialList = {'Conductivity':[0.125],'Density':[1.0],'SpecificHeat':[1.0],'Perfusion':[0.0],
+                    'SoS':[1.0],'Attenuation':[0.0],'Absorption':[0.0],'InitTemperature':[37.0]}
+
+    # Initialize GPU
+    gpu_device = get_gpu_device()
+    if computing_backend['type'] == "CUDA":
+        InitCuda(gpu_device)
+    elif computing_backend['type'] == "OpenCL":
+        InitOpenCL(gpu_device)
+    elif computing_backend['type'] == "Metal":
+        InitMetal(gpu_device)
+    elif computing_backend['type'] == "MLX":
+        InitMLX(gpu_device)
+    else:
+        raise ValueError("Not sure what computing backend was chosen")
+
+    temp,dose,_,_ = BHTE(np.zeros(T0.shape,dtype=np.float32),
+                         np.zeros(T0.shape,dtype=np.uint32),
+                         MaterialList,
+                         dx=1.0,
+                         TotalDurationSteps=1,
+                         nStepsOn=0,
+                         LocationMonitoring=-1,
+                         dt=dt,
+                         Backend=computing_backend['type'],
+                         initT0=T0)
+
+    # Exact dose of a linear temperature change: integral of R**(43-T), R=0.25 below 43 and 0.5 above
+    def interval(Ta,Tb,R):
+        return dt/(float(T_end)-float(T_start)) * (R**(43.0-Tb) - R**(43.0-Ta)) / -np.log(R)
+    Ts,Te = float(T_start),float(T_end)
+    expected = interval(min(Ts,43.0),min(Te,43.0),0.25) + interval(max(Ts,43.0),max(Te,43.0),0.5)
+
+    assert temp[c,c,c] == T_end
+    assert np.isfinite(dose[c,c,c]), "thermal dose is not finite"
+    assert dose[c,c,c] == pytest.approx(expected, rel=1e-3)
+
 def test_ForwardSimple(frequency,ppw,set_up_domain,request,get_line_plot,computing_backend,get_gpu_device,calc_axial_pressure):
     
     # =========================================================================
